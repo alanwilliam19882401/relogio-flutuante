@@ -47,7 +47,7 @@ public class OverlayService extends Service {
                 boolean beep = false;
                 List<Integer> remaining = new ArrayList<>();
                 for (int target : queue) {
-                    if (target % 10 == lastDigit) beep = true;
+                    if (target == m) beep = true;
                     else remaining.add(target);
                 }
                 if (beep) {
