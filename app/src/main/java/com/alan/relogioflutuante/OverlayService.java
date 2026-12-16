@@ -223,28 +223,34 @@ public class OverlayService extends Service {
         Entry e = new Entry();
         e.id = nextId();
         e.result = result;
-        e.targetMinuteMillis = nextTargetMinute(result, now);
-        e.beepMillis = e.targetMinuteMillis - 10000L;
+        e.beepMillis = nextBeepMillis(result, now);
+        e.targetMinuteMillis = e.beepMillis;
         queue.add(e);
         scheduleAlarm(e);
     }
 
-    // Próximo minuto cujo último dígito é o último dígito do resultado,
-    // independente da hora e da dezena do minuto. O bip é 10 segundos antes;
-    // se esse instante já passou, usa o próximo minuto com o mesmo final.
-    // Ex.: minuto 35, resultado 4 -> minuto 44, bip no minuto 43, segundo 50.
-    // Ex.: minuto 35, resultado 6 -> minuto 36, bip no minuto 35, segundo 50.
-    // Ex.: minuto 36, resultado 3 -> minuto 43, bip no minuto 42, segundo 50.
-    // Ex.: 7:59, resultado 6 -> minuto 8:06, bip 8:05:50.
-    static long nextTargetMinute(int result, long now) {
+    // Bip no próximo minuto terminado no último dígito do resultado,
+    // independente da hora e da dezena do minuto, exatamente no mesmo
+    // segundo em que Alan apertou OK.
+    // Ex.: inseriu no segundo 23 os dígitos 45: 4 + 3 = 7 e 5 + 3 = 8;
+    // bipa nos próximos minutos terminados em 7 e 8, sempre no segundo 23.
+    // Ex.: minuto 35, segundo 42, resultado 7 -> bip no minuto 37, segundo 42.
+    // Ex.: minuto 35, resultado 4 -> próximo minuto 44, no mesmo segundo da inserção.
+    // Ex.: minuto 35, resultado 6 -> próximo minuto 36, no mesmo segundo da inserção.
+    // Ex.: minuto 36, resultado 3 -> próximo minuto 43, no mesmo segundo da inserção.
+    static long nextBeepMillis(int result, long now) {
         int wantedDigit = Math.abs(result) % 10;
+        Calendar insertion = Calendar.getInstance();
+        insertion.setTimeInMillis(now);
+        int insertionSecond = insertion.get(Calendar.SECOND);
+
         Calendar c = Calendar.getInstance();
         c.setTimeInMillis(now);
-        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.SECOND, insertionSecond);
         c.set(Calendar.MILLISECOND, 0);
         for (int i = 0; i < 30; i++) {
             long candidate = c.getTimeInMillis();
-            if (candidate - 10000L > now && c.get(Calendar.MINUTE) % 10 == wantedDigit) {
+            if (candidate > now && c.get(Calendar.MINUTE) % 10 == wantedDigit) {
                 return candidate;
             }
             c.add(Calendar.MINUTE, 1);
