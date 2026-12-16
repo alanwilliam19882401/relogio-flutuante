@@ -1,44 +1,96 @@
 package com.alan.relogioflutuante;
+
+import android.Manifest;
 import android.app.Activity;
+import android.app.AlarmManager;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
+
 public class MainActivity extends Activity {
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 10);
+        }
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(48, 48, 48, 48);
+
         TextView title = new TextView(this);
         title.setText("Relógio Flutuante");
-        title.setTextSize(24);
+        title.setTextSize(26);
         root.addView(title);
-        TextView info = new TextView(this);
-        info.setText("1. Autorize sobrepor a outros aplicativos.\n2. Toque em Iniciar relógio.\n3. Arraste a janelinha para onde quiser.");
-        root.addView(info);
-        Button perm = new Button(this);
-        perm.setText("Autorizar sobreposição");
-        perm.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
-        root.addView(perm);
-        Button start = new Button(this);
-        start.setText("Iniciar relógio flutuante");
-        start.setOnClickListener(v -> {
-            if (Settings.canDrawOverlays(this)) {
-                startForegroundService(new Intent(this, OverlayService.class));
-                moveTaskToBack(true);
+
+
+        Button overlay = new Button(this);
+        overlay.setText("Sobreposição");
+        overlay.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
+        root.addView(overlay);
+
+        Button exact = new Button(this);
+        exact.setText("Alarmes exatos");
+        exact.setOnClickListener(v -> {
+            if (Build.VERSION.SDK_INT >= 31) {
+                startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + getPackageName())));
             } else {
-                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                
             }
         });
+        root.addView(exact);
+
+        Button battery = new Button(this);
+        battery.setText("Bateria");
+        battery.setOnClickListener(v -> {
+            PowerManager pm = getSystemService(PowerManager.class);
+            if (pm != null && pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                
+            } else {
+                startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName())));
+            }
+        });
+        root.addView(battery);
+
+        Button start = new Button(this);
+        start.setText("Iniciar");
+        start.setOnClickListener(v -> {
+            if (!Settings.canDrawOverlays(this)) {
+                
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                return;
+            }
+            startForegroundService(new Intent(this, OverlayService.class));
+            moveTaskToBack(true);
+        });
         root.addView(start);
+
         Button stop = new Button(this);
-        stop.setText("Parar relógio");
+        stop.setText("Parar");
         stop.setOnClickListener(v -> stopService(new Intent(this, OverlayService.class)));
         root.addView(stop);
-        setContentView(root);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(root);
+        setContentView(scroll);
+        refreshStatus();
     }
+
+    @Override protected void onResume() {
+        super.onResume();
+        refreshStatus();
+    }
+
+    private void refreshStatus() {}
+
 }

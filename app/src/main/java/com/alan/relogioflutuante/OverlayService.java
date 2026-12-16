@@ -1,146 +1,349 @@
 package com.alan.relogioflutuante;
+
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
-import android.media.AudioManager;
-import android.media.ToneGenerator;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.SeekBar;
 import android.widget.TextView;
+
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Date;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+
 public class OverlayService extends Service {
+    private static class Entry {
+        long id;
+        int result;
+        long targetMinuteMillis;
+        long beepMillis;
+    }
+
     private WindowManager wm;
     private LinearLayout box;
-    private TextView clock;
     private TextView queueView;
     private EditText input;
-    private final List<Integer> queue = new ArrayList<>();
+    private final List<Entry> queue = new ArrayList<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private int lastMinute = -1;
-    private float alpha = 0.85f;
+    private PowerManager.WakeLock wakeLock;
+    private float alpha = 0.92f;
+    private boolean destroyed = false;
+
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            Calendar c = Calendar.getInstance();
-            int h = c.get(Calendar.HOUR_OF_DAY);
-            int m = c.get(Calendar.MINUTE);
-            int s = c.get(Calendar.SECOND);
-            clock.setText(String.format(Locale.US, "%02d:%02d:%02d", h, m, s));
-            if (m != lastMinute) {
-                lastMinute = m;
-                int lastDigit = m % 10;
-                boolean beep = false;
-                List<Integer> remaining = new ArrayList<>();
-                for (int target : queue) {
-                    if (target == m) beep = true;
-                    else remaining.add(target);
+            if (destroyed) return;
+            long now = System.currentTimeMillis();
+            boolean changed = false;
+            Iterator<Entry> it = queue.iterator();
+            while (it.hasNext()) {
+                Entry e = it.next();
+                if (now >= e.beepMillis) {
+                    // Reserva pelo alarme exato; este é o reforço caso o Android atrase o alarme.
+                    BeepReceiver.beepNow(OverlayService.this, e.id);
                 }
-                if (beep) {
-                    queue.clear();
-                    queue.addAll(remaining);
-                    beep();
-                    refreshQueue();
+                if (now >= e.beepMillis + 1500L) {
+                    it.remove();
+                    changed = true;
                 }
             }
-            handler.postDelayed(this, 200);
+            if (changed) {
+                saveQueue();
+                refreshQueue();
+                updateWakeLock();
+            }
+            handler.postDelayed(this, 200L);
         }
     };
-    private void beep() {
-        ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_ALARM, 100);
-        tg.startTone(ToneGenerator.TONE_PROP_BEEP, 600);
-        handler.postDelayed(tg::release, 800);
-    }
-    private void refreshQueue() {
-        if (queue.isEmpty()) queueView.setText("Fila: vazia");
-        else queueView.setText("Fila: " + queue.toString());
-    }
+
     @Override public void onCreate() {
         super.onCreate();
+        createNotificationChannel();
+        Notification notification = buildNotification();
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(1, notification);
+        }
+
+        restoreQueue();
+        for (Entry e : queue) scheduleAlarm(e);
+        buildOverlay();
+        refreshQueue();
+        updateWakeLock();
+        handler.post(tick);
+    }
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        return START_STICKY;
+    }
+
+    private void createNotificationChannel() {
         NotificationChannel ch = new NotificationChannel("relogio", "Relógio Flutuante", NotificationManager.IMPORTANCE_LOW);
         getSystemService(NotificationManager.class).createNotificationChannel(ch);
-        startForeground(1, new Notification.Builder(this, "relogio").setContentTitle("Relógio Flutuante ativo").setSmallIcon(android.R.drawable.ic_dialog_info).build());
+    }
+
+    private Notification buildNotification() {
+        Intent open = new Intent(this, MainActivity.class);
+        PendingIntent pending = PendingIntent.getActivity(this, 0, open,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, "relogio")
+                .setContentTitle("Relógio Flutuante ativo")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentIntent(pending)
+                .setOngoing(true)
+                .build();
+    }
+
+    private void buildOverlay() {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(16, 12, 16, 12);
-        box.setBackgroundColor(Color.argb(200, 20, 20, 20));
+        box.setPadding(18, 14, 18, 14);
+        box.setBackgroundColor(Color.argb(225, 18, 18, 18));
         box.setAlpha(alpha);
-        clock = new TextView(this);
-        clock.setTextColor(Color.WHITE);
-        clock.setTextSize(22);
-        clock.setGravity(Gravity.CENTER);
-        box.addView(clock);
+
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
         input = new EditText(this);
         input.setHint("89");
         input.setInputType(InputType.TYPE_CLASS_NUMBER);
         input.setTextColor(Color.WHITE);
         input.setHintTextColor(Color.GRAY);
-        row.addView(input, new LinearLayout.LayoutParams(140, LinearLayout.LayoutParams.WRAP_CONTENT));
+        input.setTextSize(20);
+        input.setGravity(Gravity.CENTER);
+        row.addView(input, new LinearLayout.LayoutParams(150, LinearLayout.LayoutParams.WRAP_CONTENT));
+
         Button submit = new Button(this);
         submit.setText("OK");
         submit.setOnClickListener(v -> submit());
         row.addView(submit);
         box.addView(row);
+
         queueView = new TextView(this);
         queueView.setTextColor(Color.YELLOW);
-        queueView.setTextSize(13);
+        queueView.setTextSize(18);
+        queueView.setMinHeight(42);
+        queueView.setGravity(Gravity.CENTER);
         box.addView(queueView);
-        refreshQueue();
-        SeekBar transparency = new SeekBar(this);
-        transparency.setMax(80);
-        transparency.setProgress(65);
-        transparency.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s, int p, boolean fromUser) { alpha = 0.2f + (p / 100f); box.setAlpha(alpha); }
-            public void onStartTrackingTouch(SeekBar s) {}
-            public void onStopTrackingTouch(SeekBar s) {}
-        });
-        box.addView(transparency);
-        int width = getResources().getDisplayMetrics().widthPixels / 3;
-        WindowManager.LayoutParams params = new WindowManager.LayoutParams(width, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL, PixelFormat.TRANSLUCENT);
+
+        int width = Math.max(260, getResources().getDisplayMetrics().widthPixels / 3);
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                width, WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL |
+                        WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.START;
-        params.x = 20; params.y = 120;
-        clock.setOnTouchListener(new android.view.View.OnTouchListener() {
-            int startX, startY; float touchX, touchY;
-            public boolean onTouch(android.view.View v, MotionEvent e) {
+        params.x = 20;
+        params.y = 120;
+        params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
+
+        View.OnTouchListener drag = new View.OnTouchListener() {
+            int startX, startY;
+            float touchX, touchY;
+            public boolean onTouch(View v, MotionEvent e) {
                 switch (e.getAction()) {
-                    case MotionEvent.ACTION_DOWN: startX = params.x; startY = params.y; touchX = e.getRawX(); touchY = e.getRawY(); return true;
-                    case MotionEvent.ACTION_MOVE: params.x = startX + (int) (e.getRawX() - touchX); params.y = startY + (int) (e.getRawY() - touchY); wm.updateViewLayout(box, params); return true;
+                    case MotionEvent.ACTION_DOWN:
+                        startX = params.x;
+                        startY = params.y;
+                        touchX = e.getRawX();
+                        touchY = e.getRawY();
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        params.x = startX + (int) (e.getRawX() - touchX);
+                        params.y = startY + (int) (e.getRawY() - touchY);
+                        wm.updateViewLayout(box, params);
+                        return true;
                 }
                 return false;
             }
-        });
+        };
+        queueView.setOnTouchListener(drag);
+
         wm.addView(box, params);
-        handler.post(tick);
     }
+
     private void submit() {
         String text = input.getText().toString().trim();
         if (text.length() < 2) return;
-        int second = Calendar.getInstance().get(Calendar.SECOND);
-        int lastDigit = second % 10;
         int d1 = Character.getNumericValue(text.charAt(0));
         int d2 = Character.getNumericValue(text.charAt(1));
-        queue.add(d1 + lastDigit);
-        queue.add(d2 + lastDigit);
+        if (d1 < 0 || d1 > 9 || d2 < 0 || d2 > 9) return;
+
+        long now = System.currentTimeMillis();
+        Calendar c = Calendar.getInstance();
+        c.setTimeInMillis(now);
+        int lastDigit = c.get(Calendar.SECOND) % 10;
+
+        addEntry(d1 + lastDigit, now);
+        addEntry(d2 + lastDigit, now);
         input.setText("");
+        saveQueue();
         refreshQueue();
+        updateWakeLock();
     }
-    @Override public void onDestroy() { handler.removeCallbacks(tick); if (box != null) wm.removeView(box); super.onDestroy(); }
+
+    private void addEntry(int result, long now) {
+        Entry e = new Entry();
+        e.id = nextId();
+        e.result = result;
+        e.targetMinuteMillis = nextTargetMinute(result, now);
+        e.beepMillis = e.targetMinuteMillis - 10000L;
+        queue.add(e);
+        scheduleAlarm(e);
+    }
+
+    // Próximo minuto cujo último dígito é o último dígito do resultado.
+    // Ex.: 10:11, resultado 2 -> minuto 10:12, bip 10:11:50.
+    // Ex.: 7:59, resultado 6 -> minuto 8:06, bip 8:05:50.
+    static long nextTargetMinute(int result, long now) {
+        int wantedDigit = Math.abs(result) % 10;
+        Calendar c = Calendar.getInstance();
+        c.setTimeInMillis(now);
+        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        for (int i = 0; i < 30; i++) {
+            long candidate = c.getTimeInMillis();
+            if (candidate > now && c.get(Calendar.MINUTE) % 10 == wantedDigit) {
+                return candidate;
+            }
+            c.add(Calendar.MINUTE, 1);
+        }
+        return c.getTimeInMillis();
+    }
+
+    private void scheduleAlarm(Entry e) {
+        AlarmManager am = getSystemService(AlarmManager.class);
+        if (am == null) return;
+        PendingIntent pending = alarmPendingIntent(e);
+        long when = Math.max(e.beepMillis, System.currentTimeMillis() + 100L);
+        try {
+            if (Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()) {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, when, pending);
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, when, pending);
+            }
+        } catch (SecurityException ignored) {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, when, pending);
+        }
+    }
+
+    private PendingIntent alarmPendingIntent(Entry e) {
+        Intent intent = new Intent(this, BeepReceiver.class);
+        intent.putExtra(BeepReceiver.EXTRA_ID, e.id);
+        int requestCode = (int) (e.id & 0x7fffffff);
+        return PendingIntent.getBroadcast(this, requestCode, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private void cancelAlarm(Entry e) {
+        AlarmManager am = getSystemService(AlarmManager.class);
+        if (am != null) am.cancel(alarmPendingIntent(e));
+    }
+
+    private long nextId() {
+        SharedPreferences prefs = getSharedPreferences("relogio_flutuante", MODE_PRIVATE);
+        long id = prefs.getLong("next_id", 1L);
+        prefs.edit().putLong("next_id", id + 1L).apply();
+        return id;
+    }
+
+    private void saveQueue() {
+        StringBuilder sb = new StringBuilder();
+        for (Entry e : queue) {
+            if (sb.length() > 0) sb.append(';');
+            sb.append(e.id).append(',').append(e.result).append(',')
+                    .append(e.targetMinuteMillis).append(',').append(e.beepMillis);
+        }
+        getSharedPreferences("relogio_flutuante", MODE_PRIVATE)
+                .edit().putString("queue", sb.toString()).apply();
+    }
+
+    private void restoreQueue() {
+        queue.clear();
+        String raw = getSharedPreferences("relogio_flutuante", MODE_PRIVATE).getString("queue", "");
+        if (raw == null || raw.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        for (String part : raw.split(";")) {
+            try {
+                String[] f = part.split(",");
+                Entry e = new Entry();
+                e.id = Long.parseLong(f[0]);
+                e.result = Integer.parseInt(f[1]);
+                e.targetMinuteMillis = Long.parseLong(f[2]);
+                e.beepMillis = Long.parseLong(f[3]);
+                if (e.targetMinuteMillis > now) queue.add(e);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void refreshQueue() {
+        if (queueView == null) return;
+        if (queue.isEmpty()) {
+            queueView.setText("");
+            return;
+        }
+        SimpleDateFormat fmt = new SimpleDateFormat("HH:mm:ss", Locale.US);
+        StringBuilder sb = new StringBuilder();
+        for (Entry e : queue) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(fmt.format(new Date(e.beepMillis)));
+        }
+        queueView.setText(sb.toString());
+    }
+
+    private void updateWakeLock() {
+        PowerManager pm = getSystemService(PowerManager.class);
+        if (pm == null) return;
+        if (!queue.isEmpty()) {
+            if (wakeLock == null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RelogioFlutuante:Fila");
+                wakeLock.setReferenceCounted(false);
+            }
+            if (!wakeLock.isHeld()) wakeLock.acquire(15L * 60L * 1000L);
+        } else if (wakeLock != null && wakeLock.isHeld()) {
+            wakeLock.release();
+        }
+    }
+
+    @Override public void onDestroy() {
+        destroyed = true;
+        handler.removeCallbacks(tick);
+        for (Entry e : queue) cancelAlarm(e);
+        queue.clear();
+        saveQueue();
+        updateWakeLock();
+        if (box != null && wm != null) {
+            try { wm.removeView(box); } catch (Exception ignored) {}
+        }
+        super.onDestroy();
+    }
+
     @Override public IBinder onBind(Intent intent) { return null; }
 }
