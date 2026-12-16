@@ -8,6 +8,8 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.widget.Button;
@@ -16,7 +18,20 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+
 public class MainActivity extends Activity {
+    private TextView clockView;
+    private final Handler clockHandler = new Handler(Looper.getMainLooper());
+    private final SimpleDateFormat clockFormat = new SimpleDateFormat("HH:mm:ss", Locale.US);
+    private final Runnable clockTick = new Runnable() {
+        @Override public void run() {
+            if (clockView != null) clockView.setText(clockFormat.format(new Date()));
+            clockHandler.postDelayed(this, 200L);
+        }
+    };
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -33,6 +48,10 @@ public class MainActivity extends Activity {
         title.setTextSize(26);
         root.addView(title);
 
+        clockView = new TextView(this);
+        clockView.setText(clockFormat.format(new Date()));
+        clockView.setTextSize(32);
+        root.addView(clockView);
 
         Button overlay = new Button(this);
         overlay.setText("Sobreposição");
@@ -88,7 +107,14 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        clockHandler.removeCallbacks(clockTick);
+        clockHandler.post(clockTick);
         refreshStatus();
+    }
+
+    @Override protected void onPause() {
+        clockHandler.removeCallbacks(clockTick);
+        super.onPause();
     }
 
     private void refreshStatus() {}

@@ -44,7 +44,9 @@ public class OverlayService extends Service {
 
     private WindowManager wm;
     private LinearLayout box;
+    private TextView clockView;
     private TextView queueView;
+    private final SimpleDateFormat clockFormat = new SimpleDateFormat("HH:mm:ss", Locale.US);
     private EditText input;
     private final List<Entry> queue = new ArrayList<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -56,6 +58,7 @@ public class OverlayService extends Service {
         @Override public void run() {
             if (destroyed) return;
             long now = System.currentTimeMillis();
+            if (clockView != null) clockView.setText(clockFormat.format(new Date(now)));
             boolean changed = false;
             Iterator<Entry> it = queue.iterator();
             while (it.hasNext()) {
@@ -125,6 +128,13 @@ public class OverlayService extends Service {
         box.setBackgroundColor(Color.argb(225, 18, 18, 18));
         box.setAlpha(alpha);
 
+        clockView = new TextView(this);
+        clockView.setText(clockFormat.format(new Date()));
+        clockView.setTextColor(Color.WHITE);
+        clockView.setTextSize(24);
+        clockView.setGravity(Gravity.CENTER);
+        box.addView(clockView);
+
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -183,6 +193,7 @@ public class OverlayService extends Service {
                 return false;
             }
         };
+        clockView.setOnTouchListener(drag);
         queueView.setOnTouchListener(drag);
 
         wm.addView(box, params);
@@ -218,8 +229,12 @@ public class OverlayService extends Service {
         scheduleAlarm(e);
     }
 
-    // Próximo minuto cujo último dígito é o último dígito do resultado.
-    // Ex.: 10:11, resultado 2 -> minuto 10:12, bip 10:11:50.
+    // Próximo minuto cujo último dígito é o último dígito do resultado,
+    // independente da hora e da dezena do minuto. O bip é 10 segundos antes;
+    // se esse instante já passou, usa o próximo minuto com o mesmo final.
+    // Ex.: minuto 35, resultado 4 -> minuto 44, bip no minuto 43, segundo 50.
+    // Ex.: minuto 35, resultado 6 -> minuto 36, bip no minuto 35, segundo 50.
+    // Ex.: minuto 36, resultado 3 -> minuto 43, bip no minuto 42, segundo 50.
     // Ex.: 7:59, resultado 6 -> minuto 8:06, bip 8:05:50.
     static long nextTargetMinute(int result, long now) {
         int wantedDigit = Math.abs(result) % 10;
@@ -229,7 +244,7 @@ public class OverlayService extends Service {
         c.set(Calendar.MILLISECOND, 0);
         for (int i = 0; i < 30; i++) {
             long candidate = c.getTimeInMillis();
-            if (candidate > now && c.get(Calendar.MINUTE) % 10 == wantedDigit) {
+            if (candidate - 10000L > now && c.get(Calendar.MINUTE) % 10 == wantedDigit) {
                 return candidate;
             }
             c.add(Calendar.MINUTE, 1);
